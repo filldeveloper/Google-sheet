@@ -22,6 +22,7 @@ import json
 import os
 import re
 import sys
+import time
 import unicodedata
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
@@ -39,19 +40,39 @@ MESES = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho",
 # Pluggy
 # --------------------------------------------------------------------------
 
+# Erros temporários da Pluggy (502, 503...) costumam passar sozinhos: tenta de novo
+# depois destas esperas, em segundos, antes de desistir.
+ESPERAS = [5, 15, 30, 60]
+REPETIR_STATUS = {429, 500, 502, 503, 504}
+
+
+def requisitar(metodo, url, **kwargs):
+    for tentativa, espera in enumerate([*ESPERAS, None], 1):
+        try:
+            r = metodo(url, **kwargs)
+            if r.status_code not in REPETIR_STATUS or espera is None:
+                r.raise_for_status()
+                return r
+            motivo = f"HTTP {r.status_code}"
+        except (requests.ConnectionError, requests.Timeout) as e:
+            if espera is None:
+                raise
+            motivo = type(e).__name__
+        print(f"Pluggy: {motivo} em {url.split('?')[0]}; tentando de novo em {espera}s "
+              f"(tentativa {tentativa} de {len(ESPERAS) + 1})", file=sys.stderr)
+        time.sleep(espera)
+
+
 class Pluggy:
     def __init__(self, client_id, client_secret):
-        r = requests.post(f"{API}/auth", json={"clientId": client_id,
-                                               "clientSecret": client_secret},
-                          timeout=30)
-        r.raise_for_status()
+        r = requisitar(requests.post, f"{API}/auth",
+                       json={"clientId": client_id, "clientSecret": client_secret},
+                       timeout=30)
         self.s = requests.Session()
         self.s.headers["X-API-KEY"] = r.json()["apiKey"]
 
     def get(self, path, **params):
-        r = self.s.get(f"{API}{path}", params=params, timeout=60)
-        r.raise_for_status()
-        return r.json()
+        return requisitar(self.s.get, f"{API}{path}", params=params, timeout=60).json()
 
     def contas_credito(self, item_id):
         return self.get("/accounts", itemId=item_id, type="CREDIT")["results"]
@@ -60,7 +81,12 @@ class Pluggy:
         """{bill_id: data de vencimento} das faturas da conta."""
         try:
             dados = self.get("/bills", accountId=account_id, pageSize=500)
-        except requests.HTTPError:
+        except requests.HTTPError as e:
+            # Banco sem faturas na API (4xx): segue sem elas. Erro do servidor que
+            # persistiu mesmo depois das novas tentativas: para, para não gravar
+            # parcelas na aba errada.
+            if e.response is not None and e.response.status_code >= 500:
+                raise
             return {}
         return {b["id"]: data_local(b["dueDate"])
                 for b in dados.get("results", []) if b.get("dueDate")}
@@ -71,9 +97,8 @@ class Pluggy:
                          dateFrom=desde.isoformat())
         resultados = list(dados["results"])
         while dados.get("next"):
-            r = self.s.get(f"{API}/v2/transactions{dados['next']}", timeout=60)
-            r.raise_for_status()
-            dados = r.json()
+            dados = requisitar(self.s.get, f"{API}/v2/transactions{dados['next']}",
+                               timeout=60).json()
             resultados += dados["results"]
         return resultados
 
