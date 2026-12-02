@@ -23,9 +23,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -49,8 +49,8 @@ jobs:
           CONFIG_CARTOES: ${{ runner.temp }}/config_cartoes.json
           # No agendamento grava sempre; na execução manual, só se a caixa "gravar" for marcada.
           GRAVAR: ${{ github.event_name == 'schedule' || inputs.gravar }}
-          # Não mexe nas abas anteriores a esta (novembro de 2026 foi preenchido à mão).
-          A_PARTIR_DE: "12/2026"
+          # Não mexe nas abas anteriores a esta (as faturas de dezembro de 2026 já fecharam).
+          A_PARTIR_DE: "01/2027"
         run: |
           if [ "$GRAVAR" = "true" ]; then
             python pluggy_cartoes.py --a-partir-de "$A_PARTIR_DE" --gravar
