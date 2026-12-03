@@ -17,6 +17,7 @@ Variáveis de ambiente:
 """
 
 import argparse
+import calendar
 import html
 import json
 import os
@@ -177,7 +178,8 @@ class Fechamentos:
                 data = None
             if data is None:
                 a, m = proximo_mes(ano, mes, -1)
-                dia = min(self.cartao["dia_fechamento"], 28)
+                # Dia 30 em fevereiro vira o último dia do mês.
+                dia = min(self.cartao["dia_fechamento"], calendar.monthrange(a, m)[1])
                 data = date(a, m, dia)
             self.cache[chave] = data
         return self.cache[chave]
