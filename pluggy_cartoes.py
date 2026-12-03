@@ -387,6 +387,8 @@ def sincronizar_cartao(pluggy, planilha, cartao, desde, hoje, a_partir_de=None, 
     for (ano, mes) in sorted(por_aba):
         nome_aba = f"{MESES[mes - 1]} {ano}"
         if (ano, mes) < a_partir_de:
+            print(f"[{cartao['nome']}] {MESES[mes - 1]} {ano}: {len(por_aba[(ano, mes)])} "
+                  f"gasto(s) ignorado(s), aba anterior a {a_partir_de[1]:02d}/{a_partir_de[0]}.")
             continue
         if not planilha.tem_ano(ano):
             print(f"[{cartao['nome']}] {nome_aba}: sem planilha para {ano} no config, pulando.")
