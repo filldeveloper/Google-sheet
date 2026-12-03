@@ -378,6 +378,8 @@ def sincronizar_cartao(pluggy, planilha, cartao, desde, hoje, a_partir_de=None, 
         por_aba[aba].append((primeira[raiz], desc, v))
     if depurar:
         return
+    if not por_aba:
+        print(f"[{cartao['nome']}] nenhum gasto nos últimos {(hoje - desde).days} dias.")
 
     if a_partir_de is None:
         aba_atual = fech.aba_da_compra(hoje)
