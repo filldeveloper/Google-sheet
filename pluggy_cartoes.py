@@ -283,13 +283,25 @@ def limpar_descricao(texto):
     return re.sub(r"\s+", " ", t), k, n
 
 
+def valor_em_reais(t):
+    """Valor da transação na moeda da conta (reais).
+
+    Em compras em moeda estrangeira, `amount` vem na moeda original (ex.: 5,00 USD)
+    e `amountInAccountCurrency` traz o valor já convertido e cobrado na fatura.
+    """
+    convertido = t.get("amountInAccountCurrency")
+    if convertido is not None:
+        return round(float(convertido), 2)
+    return round(float(t["amount"]), 2)
+
+
 def linhas_da_transacao(t, fechamentos, faturas):
     """Gera (aba, data_compra, descricao, valor, serie) da compra e das parcelas futuras.
 
     A aba vem da fatura em que o banco lançou a compra (mês do vencimento).
     Sem fatura (fatura ainda aberta), usa a data da transação e o fechamento.
     """
-    valor = round(float(t["amount"]), 2)
+    valor = valor_em_reais(t)
     if valor <= 0:
         return []  # pagamento de fatura, estorno ou crédito
 
@@ -360,7 +372,8 @@ def sincronizar_cartao(pluggy, planilha, cartao, desde, hoje, a_partir_de=None, 
                 print(f"    date={t['date'][:10]} purchaseDate={str(meta.get('purchaseDate'))[:10]}"
                       f" parcela={meta.get('installmentNumber')}/{meta.get('totalInstallments')}"
                       f" status={t.get('status')} bill={'sim' if meta.get('billId') else 'nao'}"
-                      f" valor={t['amount']} | {t.get('description')}")
+                      f" valor={t['amount']} {t.get('currencyCode') or ''}"
+                      f" em_reais={t.get('amountInAccountCurrency')} | {t.get('description')}")
         for t in transacoes:
             if float(t["amount"]) > 0 and (t.get("creditCardMetadata") or {}).get("billId") not in faturas:
                 sem_fatura += 1
