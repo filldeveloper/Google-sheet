@@ -114,12 +114,27 @@ def proximo_mes(ano, mes, n=1):
 
 
 def data_local(iso):
-    """Data (sem hora) de um campo da Pluggy.
+    """Data (sem hora) de um campo da Pluggy, no horário de Brasília.
 
-    Usa a data como veio. Converter de UTC para Brasília joga as compras
-    gravadas como 00:00 UTC para o dia anterior.
+    A Pluggy manda as datas em UTC. Quando vem só o dia (00:00 UTC), usa o
+    dia como veio: converter jogaria a compra para o dia anterior. Quando vem
+    com a hora da compra, converte para Brasília: uma compra às 22h do dia 3
+    chega como 01h UTC do dia 4 e precisa voltar para o dia 3.
     """
-    return date.fromisoformat(str(iso)[:10])
+    texto = str(iso)
+    dia = date.fromisoformat(texto[:10])
+    if len(texto) <= 10:
+        return dia
+    try:
+        momento = datetime.fromisoformat(texto.replace("Z", "+00:00"))
+    except ValueError:
+        return dia
+    if momento.tzinfo is None:
+        momento = momento.replace(tzinfo=timezone.utc)
+    utc = momento.astimezone(timezone.utc)
+    if (utc.hour, utc.minute, utc.second, utc.microsecond) == (0, 0, 0, 0):
+        return dia
+    return utc.astimezone(BRT).date()
 
 
 def parse_data_planilha(texto, ano_padrao):
@@ -369,7 +384,8 @@ def sincronizar_cartao(pluggy, planilha, cartao, desde, hoje, a_partir_de=None, 
             print(f"[{cartao['nome']}] conta {conta.get('name')} final {conta.get('number')}:")
             for t in sorted(transacoes, key=lambda t: t["date"]):
                 meta = t.get("creditCardMetadata") or {}
-                print(f"    date={t['date'][:10]} purchaseDate={str(meta.get('purchaseDate'))[:10]}"
+                print(f"    date={t['date']} purchaseDate={meta.get('purchaseDate')}"
+                      f" -> dia usado {data_local(meta.get('purchaseDate') or t['date']):%d/%m}"
                       f" parcela={meta.get('installmentNumber')}/{meta.get('totalInstallments')}"
                       f" status={t.get('status')} bill={'sim' if meta.get('billId') else 'nao'}"
                       f" valor={t['amount']} {t.get('currencyCode') or ''}"
