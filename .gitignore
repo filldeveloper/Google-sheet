@@ -8,3 +8,4 @@ zapconfig.cfg
 config_cartoes.json
 .env
 __pycache__/
+recuperacao_pluggy.txt
