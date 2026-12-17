@@ -7,6 +7,8 @@ por dia no GitHub Actions.
 | Arquivo | Para que serve |
 | --- | --- |
 | `pluggy_cartoes.py` | o script principal: Pluggy → planilha de cartões |
+| `categorias.py` | converte a categoria da Pluggy para as categorias da planilha |
+| `test_categorias.py` | testes da categoria (`python -m unittest test_categorias`) |
 | `config_cartoes.example.json` | modelo do config (planilhas por ano e cartões) |
 | `.github/workflows/cartoes-diario.yml` | roda o script todo dia no GitHub Actions |
 | `apps_script/transferExpenses.gs` | Apps Script que copia os gastos da Thaíse para a planilha dela |
@@ -36,6 +38,13 @@ Cada cartão tem um bloco de colunas em cada aba de mês (ex.: Nubank em `B:D`, 
 - **Sem duplicar:** um gasto é reconhecido pela data da compra (dia/mês, com 1 dia de folga) e pelo
   valor (com 1 centavo de folga). A descrição não entra na comparação, então você pode renomear os
   gastos na planilha à vontade.
+- **Categoria:** nas planilhas de `ANOS_COM_CATEGORIA` (hoje só 2027), grava a categoria na coluna
+  logo depois do bloco do cartão (Nubank `E`, BB `K`, Itaú `S`), sempre com um nome da lista
+  suspensa. O que não tem correspondência vira "Outros". Uma categoria já preenchida nunca é
+  trocada, então pode corrigir à mão. As regras ficam em `categorias.py`: por descrição
+  (`POR_DESCRICAO`, vale primeiro) e por categoria da Pluggy (`POR_PLUGGY`). Compras já lançadas com
+  a categoria vazia também são completadas, desde que a Pluggy as traga ou a descrição tenha regra;
+  as outras que você lançar à mão ficam vazias.
 - **Até onde mexe:** por padrão, da fatura que acabou de fechar em diante. Com `--a-partir-de
   01/2027`, começa dessa aba (útil para não mexer em abas que você já preencheu à mão). O script
   avisa quantos gastos caíram em abas anteriores e foram ignorados.
@@ -90,6 +99,7 @@ python pluggy_cartoes.py --a-partir-de 01/2027 --gravar
 | --- | --- |
 | `--gravar` | grava na planilha (sem ela, só mostra o que faria) |
 | `--a-partir-de MM/AAAA` | só mexe nas abas a partir desse mês |
+| `--completar-categorias` | só preenche as categorias vazias das compras já lançadas (o que a Pluggy não conhecer vira "Outros"); não lança compras. Use com `--a-partir-de` e `--dias 365` |
 | `--dias N` | quantos dias para trás buscar na Pluggy (padrão 75) |
 | `--listar-contas` | lista os cartões de cada `item_id` e sai |
 | `--depurar` | mostra os dados brutos de cada transação e não grava nada |

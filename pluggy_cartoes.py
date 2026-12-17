@@ -9,6 +9,8 @@ Uso:
     python pluggy_cartoes.py --listar-contas   # mostra os cartões de cada item
     python pluggy_cartoes.py                   # só mostra o que seria gravado
     python pluggy_cartoes.py --gravar          # grava na planilha
+    python pluggy_cartoes.py --completar-categorias --a-partir-de 01/2027 --dias 365
+                                               # só preenche categorias vazias
 
 Variáveis de ambiente:
     PLUGGY_CLIENT_ID, PLUGGY_CLIENT_SECRET     credenciais da aplicação Pluggy
@@ -30,11 +32,17 @@ from datetime import date, datetime, timedelta, timezone
 
 import requests
 
+from categorias import PADRAO, categoria_por_descricao, converter
+
 API = "https://api.pluggy.ai"
 BRT = timezone(timedelta(hours=-3))
 
 MESES = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho",
          "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"]
+
+# Planilhas em que a categoria é gravada na coluna logo depois do bloco do cartão
+# (Nubank E, BB K, Itaú S). Antes de incluir um ano, crie nele as colunas e a lista.
+ANOS_COM_CATEGORIA = {2027}
 
 
 # --------------------------------------------------------------------------
@@ -225,6 +233,11 @@ class Fechamentos:
 # Google Sheets
 # --------------------------------------------------------------------------
 
+# O Google limita a 60 leituras por minuto. A biblioteca espera cada vez mais entre
+# as tentativas (até 2, 4, 8... segundos), o bastante para o minuto virar.
+TENTATIVAS_SHEETS = 8
+
+
 class Planilha:
     def __init__(self, planilhas_por_ano, credenciais, gravar):
         self.ids = {int(k): v for k, v in planilhas_por_ano.items()}
@@ -249,7 +262,7 @@ class Planilha:
 
     def _get(self, ano, faixa):
         return self.api.values().get(spreadsheetId=self.ids[ano],
-                                     range=faixa).execute().get("values", [])
+                                     range=faixa).execute(num_retries=TENTATIVAS_SHEETS).get("values", [])
 
     def ler_celula(self, ano, mes, celula):
         if not self.tem_ano(ano):
@@ -265,13 +278,28 @@ class Planilha:
         linhas = self._get(ano, f"{MESES[mes - 1]}!{ini}2:{fim}500")
         return [(l + ["", "", ""])[:3] for l in linhas]
 
+    def ler_categorias(self, ano, mes, coluna):
+        """(cabeçalho, categorias a partir da linha 2) da coluna de categoria."""
+        valores = [l[0] if l else "" for l in
+                   self._get(ano, f"{MESES[mes - 1]}!{coluna}1:{coluna}500")]
+        return (valores[0] if valores else ""), valores[1:]
+
+    def escrever_celulas(self, ano, mes, celulas):
+        """Grava valores em células soltas: {"E5": "Saúde", ...}. Não mexe no formato."""
+        if not self.gravar or not celulas:
+            return
+        self.api.values().batchUpdate(spreadsheetId=self.ids[ano], body={
+            "valueInputOption": "RAW",
+            "data": [{"range": f"{MESES[mes - 1]}!{celula}", "values": [[valor]]}
+                     for celula, valor in celulas.items()]}).execute(num_retries=TENTATIVAS_SHEETS)
+
     def escrever(self, ano, mes, faixa, valores):
         if not self.gravar:
             return
         self.api.values().update(
             spreadsheetId=self.ids[ano], range=f"{MESES[mes - 1]}!{faixa}",
             valueInputOption="USER_ENTERED",
-            body={"values": valores}).execute()
+            body={"values": valores}).execute(num_retries=TENTATIVAS_SHEETS)
 
 
 # --------------------------------------------------------------------------
@@ -311,7 +339,7 @@ def valor_em_reais(t):
 
 
 def linhas_da_transacao(t, fechamentos, faturas):
-    """Gera (aba, data_compra, descricao, valor, serie) da compra e das parcelas futuras.
+    """Gera (aba, data_compra, descricao, valor, categoria, serie) da compra e das parcelas futuras.
 
     A aba vem da fatura em que o banco lançou a compra (mês do vencimento).
     Sem fatura (fatura ainda aberta), usa a data da transação e o fechamento.
@@ -328,6 +356,8 @@ def linhas_da_transacao(t, fechamentos, faturas):
         k = int(meta.get("installmentNumber") or 1)
         n = int(meta.get("totalInstallments") or 1)
 
+    categoria = converter(t.get("categoryId"), descricao)
+
     vencimento = faturas.get(meta.get("billId"))
     if vencimento:
         aba = (vencimento.year, vencimento.month)
@@ -335,15 +365,23 @@ def linhas_da_transacao(t, fechamentos, faturas):
         aba = fechamentos.aba_da_compra(data_tx if n > 1 else data_compra)
 
     if n <= 1:
-        return [(aba, data_compra, descricao, valor, None)]
+        return [(aba, data_compra, descricao, valor, categoria, None)]
     # A mesma compra parcelada aparece uma vez por fatura, às vezes com data
     # diferente e com 1 centavo de diferença entre parcelas. O que identifica a
     # série é a descrição, o número de parcelas, o valor aproximado e a aba em
     # que cairia a 1ª parcela.
     serie = (descricao.lower(), n, round(valor), proximo_mes(*aba, -(k - 1)))
     # Esta parcela e as próximas, uma aba depois da outra.
-    return [(proximo_mes(*aba, j - k), data_compra, f"{descricao} {j}/{n}", valor, (serie, j))
+    return [(proximo_mes(*aba, j - k), data_compra, f"{descricao} {j}/{n}", valor, categoria,
+             (serie, j))
             for j in range(k, n + 1)]
+
+
+def vizinhos(d, v):
+    """Datas (até 1 dia) e valores (até 1 centavo) que contam como o mesmo gasto."""
+    for dd in (d, d - timedelta(days=1), d + timedelta(days=1)):
+        for vv in (v, round(v - 0.01, 2), round(v + 0.01, 2)):
+            yield dd.day, dd.month, vv
 
 
 def ja_existe(ja_tem, d, v):
@@ -352,15 +390,67 @@ def ja_existe(ja_tem, d, v):
     A descrição fica de fora de propósito: você costuma renomear os gastos na
     planilha, e isso não pode gerar duplicata.
     """
-    for dd in (d, d - timedelta(days=1), d + timedelta(days=1)):
-        for vv in (v, round(v - 0.01, 2), round(v + 0.01, 2)):
-            if ja_tem[(dd.day, dd.month, vv)] > 0:
-                ja_tem[(dd.day, dd.month, vv)] -= 1
-                return True
+    for chave in vizinhos(d, v):
+        if ja_tem[chave] > 0:
+            ja_tem[chave] -= 1
+            return True
     return False
 
 
-def sincronizar_cartao(pluggy, planilha, cartao, desde, hoje, a_partir_de=None, depurar=False):
+def coluna_categoria(cartao):
+    """A coluna logo depois do bloco do cartão: B:D -> E."""
+    return chr(ord(cartao["colunas"].split(":")[1]) + 1)
+
+
+def categorias_que_faltam(existentes, categorias, conhecidas, ano, completar):
+    """{índice da linha: categoria} das compras já lançadas com a categoria vazia.
+
+    `conhecidas` é {(dia, mês, valor): [(descrição, categoria), ...]} das compras
+    da Pluggy. Uma compra que a Pluggy não trouxe fica vazia, para você preencher,
+    a não ser que a descrição já diga a categoria ou que `completar` seja True
+    (aí vira Outros).
+    """
+    faltam = {}
+    for i, (d_txt, desc_txt, v_txt) in enumerate(existentes):
+        if i < len(categorias) and str(categorias[i]).strip():
+            continue  # nunca troca uma categoria já preenchida
+        d, v = parse_data_planilha(d_txt, ano), parse_valor(v_txt)
+        if d is None or v is None:
+            continue
+        desc = limpar_descricao(desc_txt)[0]
+        categoria = categoria_por_descricao(desc)
+        if not categoria:
+            iguais = next((conhecidas[c] for c in vizinhos(d, v) if c in conhecidas), [])
+            # Duas compras do mesmo dia e valor: prefere a de mesma descrição.
+            categoria = next((c for nome, c in iguais if desc.lower().startswith(nome.lower())),
+                             iguais[0][1] if iguais else None)
+        if categoria or completar:
+            faltam[i] = categoria or PADRAO
+    return faltam
+
+
+def preencher_categorias(planilha, cartao, ano, mes, existentes, conhecidas, completar=False):
+    """Completa as categorias vazias da aba. Devolve False se a coluna não for de categoria."""
+    coluna = coluna_categoria(cartao)
+    aba = f"[{cartao['nome']}] {MESES[mes - 1]} {ano}"
+    cabecalho, categorias = planilha.ler_categorias(ano, mes, coluna)
+    if cabecalho.strip() not in ("", "Categoria"):
+        print(f"{aba}: a coluna {coluna} é '{cabecalho}', não 'Categoria'; categoria não gravada.")
+        return False
+    celulas = {} if cabecalho.strip() else {f"{coluna}1": "Categoria"}
+    faltam = categorias_que_faltam(existentes, categorias, conhecidas, ano, completar)
+    celulas.update({f"{coluna}{i + 2}": cat for i, cat in faltam.items()})
+    if faltam:
+        print(f"{aba}: {len(faltam)} categoria(s) preenchida(s)"
+              f"{'' if planilha.gravar else ' (teste, nada gravado)'}")
+        for i, cat in faltam.items():
+            print(f"    {coluna}{i + 2:<4} {existentes[i][1]:<55}  {cat}")
+    planilha.escrever_celulas(ano, mes, celulas)
+    return True
+
+
+def sincronizar_cartao(pluggy, planilha, cartao, desde, hoje, a_partir_de=None, depurar=False,
+                       completar=False):
     fech = Fechamentos(planilha, cartao)
     contas = pluggy.contas_credito(cartao["item_id"])
     escolhidas = cartao.get("account_ids") or cartao.get("account_id") or []
@@ -389,22 +479,23 @@ def sincronizar_cartao(pluggy, planilha, cartao, desde, hoje, a_partir_de=None, 
                       f" parcela={meta.get('installmentNumber')}/{meta.get('totalInstallments')}"
                       f" status={t.get('status')} bill={'sim' if meta.get('billId') else 'nao'}"
                       f" valor={t['amount']} {t.get('currencyCode') or ''}"
-                      f" em_reais={t.get('amountInAccountCurrency')} | {t.get('description')}")
+                      f" em_reais={t.get('amountInAccountCurrency')}"
+                      f" categoria={t.get('category')} | {t.get('description')}")
         for t in transacoes:
             if float(t["amount"]) > 0 and (t.get("creditCardMetadata") or {}).get("billId") not in faturas:
                 sem_fatura += 1
-            for i, (aba, d, desc, v, serie) in enumerate(linhas_da_transacao(t, fech, faturas)):
+            for i, (aba, d, desc, v, cat, serie) in enumerate(linhas_da_transacao(t, fech, faturas)):
                 if serie is None:
-                    por_aba[aba].append((d, desc, v))
+                    por_aba[aba].append((d, desc, v, cat))
                 elif serie not in parcelas or (i == 0 and parcelas[serie][1] != 0):
-                    parcelas[serie] = ((aba, d, desc, v), i)
+                    parcelas[serie] = ((aba, d, desc, v, cat), i)
 
     # Todas as parcelas de uma série com a mesma data (a mais antiga vista).
     primeira = {}
-    for (raiz, _j), ((_aba, d, _desc, _v), _i) in parcelas.items():
+    for (raiz, _j), ((_aba, d, *_), _i) in parcelas.items():
         primeira[raiz] = min(d, primeira.get(raiz, d))
-    for (raiz, _j), ((aba, _d, desc, v), _i) in parcelas.items():
-        por_aba[aba].append((primeira[raiz], desc, v))
+    for (raiz, _j), ((aba, _d, desc, v, cat), _i) in parcelas.items():
+        por_aba[aba].append((primeira[raiz], desc, v, cat))
     if depurar:
         return
     if not por_aba:
@@ -413,6 +504,20 @@ def sincronizar_cartao(pluggy, planilha, cartao, desde, hoje, a_partir_de=None, 
     if a_partir_de is None:
         aba_atual = fech.aba_da_compra(hoje)
         a_partir_de = proximo_mes(*aba_atual, -1)
+
+    conhecidas = defaultdict(list)
+    for compras in por_aba.values():
+        for d, desc, v, cat in compras:
+            conhecidas[(d.day, d.month, v)].append((limpar_descricao(desc)[0], cat))
+    col_cat = coluna_categoria(cartao)
+    if completar:
+        for ano in sorted(ANOS_COM_CATEGORIA):
+            for mes in range(1, 13):
+                if planilha.tem_ano(ano) and (ano, mes) >= a_partir_de:
+                    existentes = planilha.ler_bloco(ano, mes, cartao["colunas"])
+                    preencher_categorias(planilha, cartao, ano, mes, existentes, conhecidas, True)
+        return
+
     for (ano, mes) in sorted(por_aba):
         nome_aba = f"{MESES[mes - 1]} {ano}"
         if (ano, mes) < a_partir_de:
@@ -431,11 +536,15 @@ def sincronizar_cartao(pluggy, planilha, cartao, desde, hoje, a_partir_de=None, 
             if d and v is not None:
                 ja_tem[(d.day, d.month, v)] += 1
 
+        com_categoria = (ano in ANOS_COM_CATEGORIA and
+                         preencher_categorias(planilha, cartao, ano, mes, existentes, conhecidas))
+
         sufixo = cartao.get("sufixo_descricao", "").strip()
         novas = []
-        for d, desc, v in sorted(por_aba[(ano, mes)]):
+        for d, desc, v, cat in sorted(por_aba[(ano, mes)]):
             if not ja_existe(ja_tem, d, v):
-                novas.append([d.strftime("%d/%m/%Y"), f"{desc} {sufixo}" if sufixo else desc, v])
+                novas.append([d.strftime("%d/%m/%Y"), f"{desc} {sufixo}" if sufixo else desc, v]
+                             + ([cat] if com_categoria else []))
 
         if not novas:
             print(f"[{cartao['nome']}] {nome_aba}: nada novo.")
@@ -449,7 +558,9 @@ def sincronizar_cartao(pluggy, planilha, cartao, desde, hoje, a_partir_de=None, 
         print(f"[{cartao['nome']}] {nome_aba}: {len(novas)} gasto(s) novo(s)"
               f"{'' if planilha.gravar else ' (teste, nada gravado)'}")
         for n in novas:
-            print(f"    {n[0]}  {n[1]:<45}  R$ {n[2]:>10.2f}")
+            print(f"    {n[0]}  {n[1]:<45}  R$ {n[2]:>10.2f}  {' '.join(n[3:])}")
+        if com_categoria:
+            fim = col_cat
         planilha.escrever(ano, mes, f"{ini}{linha}:{fim}{linha + len(novas) - 1}", novas)
 
     # Data de fechamento da fatura aberta, se a célula estiver vazia.
@@ -476,6 +587,9 @@ def main():
                          "Padrão: a fatura que acabou de fechar e as seguintes")
     ap.add_argument("--depurar", action="store_true",
                     help="mostra os dados brutos de cada transação e não grava nada")
+    ap.add_argument("--completar-categorias", action="store_true",
+                    help="só preenche as categorias vazias das compras já lançadas (o que a "
+                         "Pluggy não conhecer vira Outros); não lança compras")
     ap.add_argument("--dias", type=int, default=75,
                     help="quantos dias para trás buscar (padrão 75)")
     args = ap.parse_args()
@@ -507,7 +621,8 @@ def main():
         m, a = args.a_partir_de.split("/")
         a_partir_de = (int(a), int(m))
     for cartao in config["cartoes"]:
-        sincronizar_cartao(pluggy, planilha, cartao, desde, hoje, a_partir_de, args.depurar)
+        sincronizar_cartao(pluggy, planilha, cartao, desde, hoje, a_partir_de, args.depurar,
+                           args.completar_categorias)
 
 
 if __name__ == "__main__":

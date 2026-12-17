@@ -1,0 +1,108 @@
+"""Testes da categoria. Rode com: python -m unittest test_categorias"""
+
+import unittest
+from datetime import date
+
+import pluggy_cartoes as pc
+from categorias import CATEGORIAS, POR_DESCRICAO, POR_PLUGGY, converter
+
+
+class PlanilhaFalsa:
+    gravar = True
+
+    def __init__(self, linhas, categorias, cabecalho="Categoria"):
+        self.linhas, self.categorias, self.cabecalho = linhas, categorias, cabecalho
+        self.celulas, self.blocos = {}, {}
+
+    def tem_ano(self, ano):
+        return ano == 2027
+
+    def ler_celula(self, *_):
+        return None
+
+    def ler_bloco(self, ano, mes, _colunas):
+        return self.linhas if mes == 1 else []
+
+    def ler_categorias(self, ano, mes, _coluna):
+        return self.cabecalho, self.categorias if mes == 1 else []
+
+    def escrever_celulas(self, ano, mes, celulas):
+        self.celulas.update({(mes, k): v for k, v in celulas.items()})
+
+    def escrever(self, ano, mes, faixa, valores):
+        self.blocos[(mes, faixa)] = valores
+
+
+class PluggyFalsa:
+    def __init__(self, transacoes):
+        self.t = transacoes
+
+    def contas_credito(self, _item):
+        return [{"id": "c"}]
+
+    def faturas(self, _conta):
+        return {}
+
+    def transacoes(self, _conta, _desde):
+        return self.t
+
+
+CARTAO = {"nome": "X", "item_id": "i", "colunas": "H:J", "celula_fechamento": "F11",
+          "dia_fechamento": 26}
+COMPRAS = [
+    {"date": "2026-12-01", "amount": 50.0, "description": "POSTO PONTAO", "categoryId": "19050001"},
+    {"date": "2026-12-05", "amount": 97.4, "description": "RENNER 1/3", "categoryId": "08040000"},
+]
+
+
+def rodar(planilha, **kw):
+    pc.sincronizar_cartao(PluggyFalsa(COMPRAS), planilha, CARTAO, date(2026, 10, 1),
+                          date(2026, 12, 17), (2027, 1), **kw)
+
+
+class TestCategorias(unittest.TestCase):
+    def test_so_nomes_da_lista(self):
+        self.assertLessEqual(set(POR_PLUGGY.values()) | {c for _, c in POR_DESCRICAO}, CATEGORIAS)
+
+    def test_conversao(self):
+        for codigo, descricao, esperado in [
+                ("19050001", "POSTO", "Gasolina"), ("19050002", "PARK", "Estacionamento"),
+                ("19050005", "BATERIAS", "Carro"), ("200400000", "SEGURO", "Carro"),
+                ("10000000", "SUPER ADEGA", "Supermercado"),
+                ("10000000", "Sayonara Gourmet", "Alimentação"),
+                ("05000000", "ANTHROPIC", "Assinatura"), ("05000000", "PIX", "Outros"),
+                ("99999999", "X", "Outros"), (None, "X", "Outros")]:
+            self.assertEqual(converter(codigo, descricao), esperado)
+
+    def test_compra_nova_e_parcelas_com_categoria(self):
+        p = PlanilhaFalsa([], [])
+        rodar(p)
+        self.assertEqual(p.blocos[(1, "H2:K3")], [
+            ["01/12/2026", "POSTO PONTAO", 50.0, "Gasolina"],
+            ["05/12/2026", "RENNER 1/3", 97.4, "Vestuário"]])
+        for mes, k in ((2, 2), (3, 3)):
+            self.assertEqual(p.blocos[(mes, "H2:K2")],
+                             [["05/12/2026", f"RENNER {k}/3", 97.4, "Vestuário"]])
+
+    def test_completa_sem_regravar_nem_trocar(self):
+        p = PlanilhaFalsa([["01/12", "Posto renomeado", "R$ 50,00"],
+                           ["05/12/2026", "Renner 1/3", "97,4"],
+                           ["02/02", "Feito à mão", "R$ 10,00"]], ["", "Presentes"])
+        rodar(p)
+        self.assertEqual(p.celulas, {(1, "K2"): "Gasolina"})
+        self.assertNotIn(1, [mes for mes, _ in p.blocos])
+
+    def test_completar_usa_outros_e_nao_lanca(self):
+        p = PlanilhaFalsa([["02/02", "Feito à mão", "R$ 10,00"], ["", "DEADLINE", ""]], [])
+        rodar(p, completar=True)
+        self.assertEqual((p.celulas, p.blocos), ({(1, "K2"): "Outros"}, {}))
+
+    def test_coluna_que_nao_e_de_categoria(self):
+        p = PlanilhaFalsa([], [], cabecalho="Total")
+        rodar(p)
+        self.assertEqual(p.celulas, {})
+        self.assertIn((1, "H2:J3"), p.blocos)
+
+
+if __name__ == "__main__":
+    unittest.main()
