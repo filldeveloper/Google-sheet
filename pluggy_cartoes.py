@@ -355,6 +355,10 @@ def linhas_da_transacao(t, fechamentos, faturas):
     if not n:
         k = int(meta.get("installmentNumber") or 1)
         n = int(meta.get("totalInstallments") or 1)
+        if n > 1:
+            # O Itaú cola a parcela no nome ("CARBA01/02"). Só tira se bater com a
+            # parcela informada: em "YOUSE AUTO*3652-03/24" o número é do seguro.
+            descricao = re.sub(rf"\s*0?{k}/0?{n}$", "", descricao) or descricao
 
     categoria = converter(t.get("categoryId"), descricao)
 
@@ -377,15 +381,45 @@ def linhas_da_transacao(t, fechamentos, faturas):
             for j in range(k, n + 1)]
 
 
+def juntar_series(parcelas):
+    """Junta as séries que são a mesma compra, separadas porque o banco pulou um mês.
+
+    Ex.: compra no dia do fechamento, com a parcela 1 na fatura de novembro e a 2 na
+    de janeiro. Pela parcela 1, a 3 cairia em janeiro; pela 2, em fevereiro. Vale o
+    que já está em fatura (i == 0) e, para o resto, a projeção da última lançada.
+    """
+    series = defaultdict(dict)
+    for (raiz, j), dado in parcelas.items():
+        series[raiz][j] = dado
+
+    def reais(serie):
+        return {j for j, (_dados, i) in serie.items() if i == 0}
+
+    def data(serie):
+        return min(dados[1] for dados, _i in serie.values())
+
+    juntas = {}
+    for raiz in sorted(series):
+        nova = series[raiz]
+        anterior = (*raiz[:3], proximo_mes(*raiz[3], -1))
+        antiga = juntas.get(anterior)
+        if (antiga and abs((data(nova) - data(antiga)).days) <= 1
+                and max(reais(antiga)) < min(reais(nova))):
+            juntas[anterior] = {**antiga, **nova}
+        else:
+            juntas[raiz] = nova
+    return {(raiz, j): dado for raiz, serie in juntas.items() for j, dado in serie.items()}
+
+
 def vizinhos(d, v):
-    """Datas (até 1 dia) e valores (até 1 centavo) que contam como o mesmo gasto."""
+    """Datas (até 1 dia) e valores (até 2 centavos) que contam como o mesmo gasto."""
     for dd in (d, d - timedelta(days=1), d + timedelta(days=1)):
-        for vv in (v, round(v - 0.01, 2), round(v + 0.01, 2)):
-            yield dd.day, dd.month, vv
+        for centavos in (0, -1, 1, -2, 2):
+            yield dd.day, dd.month, round(v + centavos / 100, 2)
 
 
 def ja_existe(ja_tem, d, v):
-    """Procura um gasto igual na planilha: mesmo valor (até 1 centavo) e data com até 1 dia de diferença.
+    """Procura um gasto igual na planilha: mesmo valor (até 2 centavos) e data com até 1 dia de diferença.
 
     A descrição fica de fora de propósito: você costuma renomear os gastos na
     planilha, e isso não pode gerar duplicata.
@@ -490,6 +524,7 @@ def sincronizar_cartao(pluggy, planilha, cartao, desde, hoje, a_partir_de=None, 
                 elif serie not in parcelas or (i == 0 and parcelas[serie][1] != 0):
                     parcelas[serie] = ((aba, d, desc, v, cat), i)
 
+    parcelas = juntar_series(parcelas)
     # Todas as parcelas de uma série com a mesma data (a mais antiga vista).
     primeira = {}
     for (raiz, _j), ((_aba, d, *_), _i) in parcelas.items():

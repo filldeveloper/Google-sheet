@@ -36,7 +36,7 @@ Cada cartão tem um bloco de colunas em cada aba de mês (ex.: Nubank em `B:D`, 
 - **Datas:** convertidas para o horário de Brasília (uma compra às 22h não "pula" para o dia
   seguinte).
 - **Sem duplicar:** um gasto é reconhecido pela data da compra (dia/mês, com 1 dia de folga) e pelo
-  valor (com 1 centavo de folga). A descrição não entra na comparação, então você pode renomear os
+  valor (com 2 centavos de folga, porque as parcelas de uma compra podem variar). A descrição não entra na comparação, então você pode renomear os
   gastos na planilha à vontade.
 - **Categoria:** nas planilhas de `ANOS_COM_CATEGORIA` (hoje só 2027), grava a categoria na coluna
   logo depois do bloco do cartão (Nubank `E`, BB `K`, Itaú `S`), sempre com um nome da lista

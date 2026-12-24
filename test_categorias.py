@@ -56,7 +56,11 @@ COMPRAS = [
 
 
 def rodar(planilha, **kw):
-    pc.sincronizar_cartao(PluggyFalsa(COMPRAS), planilha, CARTAO, date(2026, 10, 1),
+    rodar_com(planilha, COMPRAS, **kw)
+
+
+def rodar_com(planilha, compras, **kw):
+    pc.sincronizar_cartao(PluggyFalsa(compras), planilha, CARTAO, date(2026, 10, 1),
                           date(2026, 12, 17), (2027, 1), **kw)
 
 
@@ -83,6 +87,38 @@ class TestCategorias(unittest.TestCase):
         for mes, k in ((2, 2), (3, 3)):
             self.assertEqual(p.blocos[(mes, "H2:K2")],
                              [["05/12/2026", f"RENNER {k}/3", 97.4, "Vestuário"]])
+
+    def test_banco_pulou_um_mes(self):
+        def compra(k, valor, data):
+            return {"date": data, "amount": valor, "description": f"CENTAURO PARC 0{k}/03",
+                    "categoryId": "08070000", "creditCardMetadata": {"purchaseDate": "2026-10-22"}}
+        p = PlanilhaFalsa([["23/10/2026", "CENTAURO 3/3", "R$ 126,67"]], ["Compras"])
+        rodar_com(p, [compra(1, 126.67, "2026-10-22"), compra(2, 126.65, "2026-11-26")])
+        self.assertEqual(p.blocos, {
+            (2, "H2:K2"): [["22/10/2026", "CENTAURO 3/3", 126.65, "Compras"]]})
+
+    def test_folga_de_valor(self):
+        for valor, igual in ((126.67, True), (126.65, True), (126.63, True), (126.62, False)):
+            self.assertIs(pc.ja_existe(pc.Counter({(23, 10, valor): 1}), date(2026, 10, 22), 126.65),
+                          igual)
+
+    def test_parcela_colada_no_nome(self):
+        def compra(k, data):
+            return {"date": data, "amount": 557.46, "description": f"SMILES FIDEL*CARBA0{k}/02",
+                    "categoryId": "12010000", "creditCardMetadata": {
+                        "purchaseDate": "2026-12-21T17:33:02.000Z",
+                        "installmentNumber": k, "totalInstallments": 2}}
+        seguro = {"date": "2026-12-13", "amount": 299.49, "description": "YOUSE AUTO*3652-03/24",
+                  "categoryId": "20000000"}
+        p = PlanilhaFalsa([], [])
+        pc.sincronizar_cartao(
+            PluggyFalsa([compra(2, "2027-01-28T03:00:00.000Z"),
+                         compra(1, "2026-12-21T17:33:02.000Z"), seguro]),
+            p, {**CARTAO, "dia_fechamento": 30}, date(2026, 10, 1), date(2026, 12, 24), (2027, 1))
+        self.assertEqual(p.blocos, {
+            (1, "H2:K3"): [["13/12/2026", "YOUSE AUTO*3652-03/24", 299.49, "Carro"],
+                           ["21/12/2026", "SMILES FIDEL*CARBA 1/2", 557.46, "Viagem"]],
+            (2, "H2:K2"): [["21/12/2026", "SMILES FIDEL*CARBA 2/2", 557.46, "Viagem"]]})
 
     def test_completa_sem_regravar_nem_trocar(self):
         p = PlanilhaFalsa([["01/12", "Posto renomeado", "R$ 50,00"],
