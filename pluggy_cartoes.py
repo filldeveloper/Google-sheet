@@ -411,11 +411,40 @@ def juntar_series(parcelas):
     return {(raiz, j): dado for raiz, serie in juntas.items() for j, dado in serie.items()}
 
 
+def adiar_parcelas(parcelas, fechadas):
+    """Passa para o mês seguinte as parcelas que o banco deixou de fora de uma fatura já fechada.
+
+    `fechadas` é {raiz da série: aba da última fatura fechada}. Só adia quando faltou
+    uma fatura: se faltarem mais, a compra pode ter sido cancelada ou antecipada.
+    Devolve (parcelas, avisos).
+    """
+    ultima = {}
+    for (raiz, j), (dados, i) in parcelas.items():
+        if i == 0 and j > ultima.get(raiz, (0,))[0]:
+            ultima[raiz] = (j, dados[0])
+    novas, avisos = {}, []
+    for (raiz, j), (dados, i) in parcelas.items():
+        ult, aba_ult = ultima[raiz]
+        if j > ult and proximo_mes(*aba_ult) == fechadas.get(raiz):
+            if j == ult + 1:
+                avisos.append((dados[0], dados[2]))
+            dados = (proximo_mes(*dados[0]), *dados[1:])
+        novas[raiz, j] = (dados, i)
+    return novas, avisos
+
+
 def vizinhos(d, v):
     """Datas (até 1 dia) e valores (até 2 centavos) que contam como o mesmo gasto."""
     for dd in (d, d - timedelta(days=1), d + timedelta(days=1)):
         for centavos in (0, -1, 1, -2, 2):
             yield dd.day, dd.month, round(v + centavos / 100, 2)
+
+
+def nome_da_parcela(texto):
+    """(descrição, k, n) de uma parcela, para comparar. None se não for parcela."""
+    # O sufixo do cartão ("Thaíse") vem depois do número da parcela.
+    m = re.match(r"(.+?)\s+(\d{1,2})/(\d{1,2})(?:\s+\D*)?$", normalizar(texto))
+    return (m[1].lower(), int(m[2]), int(m[3])) if m else None
 
 
 def ja_existe(ja_tem, d, v):
@@ -500,8 +529,10 @@ def sincronizar_cartao(pluggy, planilha, cartao, desde, hoje, a_partir_de=None, 
     # Uma série de parcelas pode vir várias vezes (uma por fatura). Para
     # cada parcela, vale a que veio da fatura real, não a projetada.
     parcelas = {}
+    fechadas = {}
     for conta in contas:
         faturas = pluggy.faturas(conta["id"])
+        ultima_fechada = max(((v.year, v.month) for v in faturas.values()), default=None)
         sem_fatura = 0
         transacoes = pluggy.transacoes(conta["id"], desde)
         if depurar:
@@ -521,10 +552,15 @@ def sincronizar_cartao(pluggy, planilha, cartao, desde, hoje, a_partir_de=None, 
             for i, (aba, d, desc, v, cat, serie) in enumerate(linhas_da_transacao(t, fech, faturas)):
                 if serie is None:
                     por_aba[aba].append((d, desc, v, cat))
-                elif serie not in parcelas or (i == 0 and parcelas[serie][1] != 0):
+                    continue
+                fechadas[serie[0]] = ultima_fechada
+                if serie not in parcelas or (i == 0 and parcelas[serie][1] != 0):
                     parcelas[serie] = ((aba, d, desc, v, cat), i)
 
-    parcelas = juntar_series(parcelas)
+    parcelas, avisos = adiar_parcelas(juntar_series(parcelas), fechadas)
+    for (ano, mes), desc in avisos:
+        print(f"[{cartao['nome']}] {MESES[mes - 1]} {ano}: a fatura fechou sem {desc}; a parcela "
+              f"passa para o mês seguinte. Se ela já estava nesta aba, apague a linha.")
     # Todas as parcelas de uma série com a mesma data (a mais antiga vista).
     primeira = {}
     for (raiz, _j), ((_aba, d, *_), _i) in parcelas.items():
@@ -565,11 +601,13 @@ def sincronizar_cartao(pluggy, planilha, cartao, desde, hoje, a_partir_de=None, 
 
         existentes = planilha.ler_bloco(ano, mes, cartao["colunas"])
         ja_tem = Counter()
-        for d_txt, _desc, v_txt in existentes:
+        parcelas_na_aba = set()
+        for d_txt, desc_txt, v_txt in existentes:
             d = parse_data_planilha(d_txt, ano)
             v = parse_valor(v_txt)
             if d and v is not None:
                 ja_tem[(d.day, d.month, v)] += 1
+                parcelas_na_aba.add((nome_da_parcela(desc_txt), v))
 
         com_categoria = (ano in ANOS_COM_CATEGORIA and
                          preencher_categorias(planilha, cartao, ano, mes, existentes, conhecidas))
@@ -577,6 +615,12 @@ def sincronizar_cartao(pluggy, planilha, cartao, desde, hoje, a_partir_de=None, 
         sufixo = cartao.get("sufixo_descricao", "").strip()
         novas = []
         for d, desc, v, cat in sorted(por_aba[(ano, mes)]):
+            # A data de algumas parcelas muda todo mês (a anuidade, por exemplo): o
+            # mesmo nome, número de parcela e valor também contam como já lançada.
+            nome = nome_da_parcela(desc)
+            if nome and any((nome, vv) in parcelas_na_aba for _d, _m, vv in vizinhos(d, v)):
+                ja_existe(ja_tem, d, v)
+                continue
             if not ja_existe(ja_tem, d, v):
                 novas.append([d.strftime("%d/%m/%Y"), f"{desc} {sufixo}" if sufixo else desc, v]
                              + ([cat] if com_categoria else []))

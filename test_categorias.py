@@ -34,14 +34,14 @@ class PlanilhaFalsa:
 
 
 class PluggyFalsa:
-    def __init__(self, transacoes):
-        self.t = transacoes
+    def __init__(self, transacoes, faturas=None):
+        self.t, self.f = transacoes, faturas or {}
 
     def contas_credito(self, _item):
         return [{"id": "c"}]
 
     def faturas(self, _conta):
-        return {}
+        return self.f
 
     def transacoes(self, _conta, _desde):
         return self.t
@@ -59,8 +59,8 @@ def rodar(planilha, **kw):
     rodar_com(planilha, COMPRAS, **kw)
 
 
-def rodar_com(planilha, compras, **kw):
-    pc.sincronizar_cartao(PluggyFalsa(compras), planilha, CARTAO, date(2026, 10, 1),
+def rodar_com(planilha, compras, faturas=None, **kw):
+    pc.sincronizar_cartao(PluggyFalsa(compras, faturas), planilha, CARTAO, date(2026, 10, 1),
                           date(2026, 12, 17), (2027, 1), **kw)
 
 
@@ -96,6 +96,26 @@ class TestCategorias(unittest.TestCase):
         rodar_com(p, [compra(1, 126.67, "2026-10-22"), compra(2, 126.65, "2026-11-26")])
         self.assertEqual(p.blocos, {
             (2, "H2:K2"): [["22/10/2026", "CENTAURO 3/3", 126.65, "Compras"]]})
+
+    def test_fatura_fechou_sem_a_parcela(self):
+        compra = {"date": "2026-11-24", "amount": 69.18, "description": "SOLE PARC 01/03",
+                  "categoryId": "08040000", "creditCardMetadata": {"billId": "dez"}}
+        dez, jan, fev = date(2026, 12, 6), date(2027, 1, 6), date(2027, 2, 6)
+
+        def abas(faturas):
+            p = PlanilhaFalsa([], [])
+            rodar_com(p, [compra], faturas)
+            return {mes: linhas[0][1] for (mes, _), linhas in p.blocos.items()}
+        self.assertEqual(abas({"dez": dez}), {1: "SOLE 2/3", 2: "SOLE 3/3"})
+        self.assertEqual(abas({"dez": dez, "jan": jan}), {2: "SOLE 2/3", 3: "SOLE 3/3"})
+        # Duas faturas sem a parcela: não fica adiando para sempre.
+        self.assertEqual(abas({"dez": dez, "jan": jan, "fev": fev}), {1: "SOLE 2/3", 2: "SOLE 3/3"})
+
+    def test_parcela_com_data_que_muda(self):
+        p = PlanilhaFalsa([["26/10/2026", "ANUIDADE TIT- BR 12/12 Thaíse", "R$ 99,00"]], ["Anuidade"])
+        rodar_com(p, [{"date": "2026-11-24", "amount": 99.0, "description": "ANUIDADE TIT-PARC 11/12 BR",
+                       "creditCardMetadata": {"billId": "dez"}}], {"dez": date(2026, 12, 6)})
+        self.assertEqual(p.blocos, {})
 
     def test_folga_de_valor(self):
         for valor, igual in ((126.67, True), (126.65, True), (126.63, True), (126.62, False)):
